@@ -1,0 +1,357 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+local CUSTOM_BG_IMAGE = "rbxassetid://0"
+local GUI_MAIN, GUI_DETACHED = "TSHubMenuGui", "TSHubDetachedCardsGui"
+local DEFAULT_POS = UDim2.new(0.068, 0, 0.175, 0)
+local EXPANDED_SIZE, COLLAPSED_SIZE = Vector2.new(216, 250), Vector2.new(54, 54)
+local MIN_DELAY, MAX_DELAY = 0.001, 1.0
+
+for _, p in ipairs({CoreGui, playerGui}) do
+	pcall(function()
+		for _, n in ipairs({GUI_MAIN, GUI_DETACHED}) do
+			if p:FindFirstChild(n) then p[n]:Destroy() end
+		end
+	end)
+end
+
+local function new(cls, props, parent)
+	local o = Instance.new(cls)
+	for k, v in pairs(props) do o[k] = v end
+	if parent then o.Parent = parent end
+	return o
+end
+
+local function makeGui(name)
+	local g = new("ScreenGui", {Name = name, ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling})
+	if not pcall(function() g.Parent = CoreGui end) then g.Parent = playerGui end
+	return g
+end
+
+local ScreenGui, DetachedGui = makeGui(GUI_MAIN), makeGui(GUI_DETACHED)
+
+local P = {
+	FrameBg = Color3.fromRGB(26, 15, 42), BarBg = Color3.fromRGB(38, 20, 62),
+	ItemBg = Color3.fromRGB(22, 13, 36), ItemActive = Color3.fromRGB(22, 48, 36),
+	Border = Color3.fromRGB(192, 132, 252), Accent = Color3.fromRGB(216, 180, 254),
+	ActiveGlow = Color3.fromRGB(34, 197, 94), TextHi = Color3.fromRGB(250, 245, 255),
+	TextLo = Color3.fromRGB(233, 213, 255), FieldBg = Color3.fromRGB(18, 10, 30),
+}
+
+local function round(inst, r) return new("UICorner", {CornerRadius = r}, inst) end
+local function stroke(inst, col, trans, thick)
+	return new("UIStroke", {Color = col or P.Border, Transparency = trans or 0.5, Thickness = thick or 1}, inst)
+end
+local function lbl(parent, props)
+	local t = {BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextColor3 = P.TextHi, TextXAlignment = Enum.TextXAlignment.Left}
+	for k, v in pairs(props) do t[k] = v end
+	return new("TextLabel", t, parent)
+end
+
+local isCollapsed, isCrouching, isJumping = false, false, false
+local spamDelay, detachCount = 0.1, 0
+local currentSize, targetSize = EXPANDED_SIZE, EXPANDED_SIZE
+local currentCorner, targetCorner = 15, 15
+local targetPos = DEFAULT_POS
+
+local rootFrame = new("Frame", {
+	Name = "RootFrame", Size = UDim2.new(0, EXPANDED_SIZE.X, 0, EXPANDED_SIZE.Y), Position = DEFAULT_POS,
+	BackgroundColor3 = P.FrameBg, BackgroundTransparency = 0.08, ClipsDescendants = true, Active = true
+}, ScreenGui)
+local rootCorner = round(rootFrame, UDim.new(0, currentCorner))
+stroke(rootFrame, P.Border, 0.25, 1.4)
+
+local bgImage = new("ImageLabel", {
+	Name = "SunsetBackground", Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1,
+	Image = CUSTOM_BG_IMAGE, ImageTransparency = 0.2, ScaleType = Enum.ScaleType.Crop, ZIndex = 0
+}, rootFrame)
+local bgCorner = round(bgImage, UDim.new(0, currentCorner))
+
+local bgTint = new("Frame", {
+	Size = UDim2.new(1, 0, 1, 0), BackgroundColor3 = Color3.fromRGB(24, 12, 38),
+	BackgroundTransparency = 0.42, BorderSizePixel = 0, ZIndex = 1
+}, rootFrame)
+local tintCorner = round(bgTint, UDim.new(0, currentCorner))
+
+local topHeader = new("Frame", {
+	Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = P.BarBg,
+	BackgroundTransparency = 0.25, BorderSizePixel = 0, ZIndex = 2
+}, rootFrame)
+local headerCorner = round(topHeader, UDim.new(0, currentCorner))
+
+local badge = new("Frame", {Size = UDim2.new(0, 8, 0, 8), Position = UDim2.new(0, 12, 0.5, -4), BackgroundColor3 = P.Accent, BorderSizePixel = 0, ZIndex = 3}, topHeader)
+round(badge, UDim.new(1, 0))
+lbl(topHeader, {Size = UDim2.new(1, -66, 1, 0), Position = UDim2.new(0, 26, 0, 0), TextSize = 11, Text = "TS hub", ZIndex = 3})
+
+local collapseBtn = new("TextButton", {
+	Size = UDim2.new(0, 24, 0, 22), Position = UDim2.new(1, -30, 0.5, -11),
+	BackgroundColor3 = P.ItemBg, BackgroundTransparency = 0.2, TextColor3 = P.TextHi,
+	Font = Enum.Font.GothamBold, TextSize = 13, Text = "−", AutoButtonColor = false, ZIndex = 3
+}, topHeader)
+round(collapseBtn, UDim.new(0, 7))
+
+local orbExpandBtn = new("TextButton", {
+	Name = "OrbExpandBtn", Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1,
+	Text = "TS", TextColor3 = P.TextHi, Font = Enum.Font.GothamBold, TextSize = 12,
+	Visible = false, AutoButtonColor = false, Active = true, ZIndex = 4
+}, rootFrame)
+
+local scrollBody = new("ScrollingFrame", {
+	Name = "ScrollBody", Size = UDim2.new(1, -12, 1, -42), Position = UDim2.new(0, 6, 0, 38),
+	BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
+	ScrollBarImageColor3 = P.Accent, CanvasSize = UDim2.new(0, 0, 0, 220), ZIndex = 2
+}, rootFrame)
+
+local listLayout = new("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, scrollBody)
+listLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+	scrollBody.CanvasSize = UDim2.new(0, 0, 0, listLayout.AbsoluteContentSize.Y + 8)
+end)
+
+local function attachDrag(frame, handle, onMoved, getBasePos, setBasePos)
+	local touch, origin, framePos
+	handle.InputBegan:Connect(function(inp)
+		if not touch and (inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType.MouseButton1) then
+			touch, origin = inp, inp.Position
+			framePos = getBasePos and getBasePos() or frame.Position
+			if onMoved then onMoved(false) end
+			local c; c = inp.Changed:Connect(function()
+				if inp.UserInputState == Enum.UserInputState.End then
+					if touch == inp then touch = nil end
+					c:Disconnect()
+				end
+			end)
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(inp)
+		if touch and inp == touch then
+			if inp.UserInputState == Enum.UserInputState.End then touch = nil return end
+			local d = inp.Position - origin
+			if onMoved and d.Magnitude > 6 then onMoved(true) end
+			local nextPos = UDim2.new(framePos.X.Scale, framePos.X.Offset + d.X, framePos.Y.Scale, framePos.Y.Offset + d.Y)
+			if setBasePos then
+				setBasePos(nextPos)
+				frame.Position = nextPos
+			else
+				frame.Position = nextPos
+			end
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(inp) if touch == inp then touch = nil end end)
+end
+
+local function addFeatureCard(order, title, sub, getState, setState)
+	local listeners = {}
+	local function applyState(val)
+		setState(val)
+		badge.BackgroundColor3 = (isCrouching or isJumping) and P.ActiveGlow or P.Accent
+		for _, fn in ipairs(listeners) do fn(val) end
+	end
+
+	local box = new("TextButton", {
+		LayoutOrder = order, Size = UDim2.new(1, -6, 0, 42),
+		BackgroundColor3 = P.ItemBg, BackgroundTransparency = 0.28,
+		Text = "", AutoButtonColor = false, ZIndex = 3
+	}, scrollBody)
+	round(box, UDim.new(0, 10))
+	local boxStroke = stroke(box, P.Border, 0.45, 1.2)
+
+	lbl(box, {Size = UDim2.new(1, -46, 0, 16), Position = UDim2.new(0, 10, 0, 5), TextSize = 11, Text = title, ZIndex = 4})
+	lbl(box, {Size = UDim2.new(1, -46, 0, 13), Position = UDim2.new(0, 10, 0, 22), Font = Enum.Font.Gotham, TextColor3 = P.TextLo, TextSize = 9, Text = sub, ZIndex = 4})
+
+	local plusBtn = new("TextButton", {
+		Size = UDim2.new(0, 24, 0, 24), Position = UDim2.new(1, -32, 0.5, -12),
+		BackgroundColor3 = P.FieldBg, BackgroundTransparency = 0.15, TextColor3 = P.Accent,
+		Font = Enum.Font.GothamBold, TextSize = 14, Text = "+", AutoButtonColor = false, ZIndex = 5
+	}, box)
+	round(plusBtn, UDim.new(0, 6))
+	stroke(plusBtn, P.Border, 0.45, 1)
+
+	box.MouseButton1Click:Connect(function() applyState(not getState()) end)
+	table.insert(listeners, function(on)
+		box.BackgroundColor3 = on and P.ItemActive or P.ItemBg
+		boxStroke.Color = on and P.ActiveGlow or P.Border
+		boxStroke.Transparency = on and 0.05 or 0.45
+		boxStroke.Thickness = on and 2 or 1.2
+	end)
+
+	local detachedFrame
+	local function closeDetached()
+		if detachedFrame then detachedFrame:Destroy(); detachedFrame = nil end
+		plusBtn.Text, plusBtn.TextColor3 = "+", P.Accent
+	end
+
+	plusBtn.MouseButton1Click:Connect(function()
+		if detachedFrame then closeDetached() return end
+		detachCount += 1
+		local f = new("Frame", {
+			Name = "Detached_" .. title, Size = UDim2.new(0, 112, 0, 30),
+			Position = UDim2.new(0.25, (detachCount - 1) * 12, 0.35, (detachCount - 1) * 36),
+			BackgroundColor3 = P.ItemBg, BackgroundTransparency = 0.14, Active = true, ZIndex = 10
+		}, DetachedGui)
+		round(f, UDim.new(0, 8))
+		local fStroke = stroke(f, P.Border, 0.3, 1.3)
+
+		local tapBtn = new("TextButton", {
+			Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1,
+			Text = "", AutoButtonColor = false, ZIndex = 11
+		}, f)
+
+		local minusBtn = new("TextButton", {
+			Size = UDim2.new(0, 18, 0, 18), Position = UDim2.new(0, 5, 0.5, -9),
+			BackgroundColor3 = P.FieldBg, BackgroundTransparency = 0.15, TextColor3 = P.ActiveGlow,
+			Font = Enum.Font.GothamBold, TextSize = 12, Text = "−", AutoButtonColor = false, ZIndex = 13
+		}, f)
+		round(minusBtn, UDim.new(0, 5))
+		minusBtn.MouseButton1Click:Connect(closeDetached)
+
+		lbl(f, {Size = UDim2.new(1, -28, 1, 0), Position = UDim2.new(0, 26, 0, 0), TextSize = 9, TextTruncate = Enum.TextTruncate.AtEnd, Text = title, ZIndex = 12})
+
+		local didMoveClone = false
+		attachDrag(f, tapBtn, function(m) didMoveClone = m end)
+		tapBtn.MouseButton1Click:Connect(function()
+			if not didMoveClone then applyState(not getState()) end
+		end)
+
+		local function syncClone(on)
+			f.BackgroundColor3 = on and P.ItemActive or P.ItemBg
+			fStroke.Color = on and P.ActiveGlow or P.Border
+			fStroke.Transparency = on and 0.05 or 0.3
+			fStroke.Thickness = on and 2 or 1.3
+		end
+		syncClone(getState())
+		table.insert(listeners, syncClone)
+
+		detachedFrame = f
+		plusBtn.Text, plusBtn.TextColor3 = "−", P.ActiveGlow
+	end)
+end
+
+lbl(scrollBody, {LayoutOrder = 1, Size = UDim2.new(1, -6, 0, 18), TextColor3 = P.TextLo, TextSize = 10, Text = "MOVEMENT", ZIndex = 3})
+addFeatureCard(2, "Auto Crouch", "Spam ngồi/cúi tự động", function() return isCrouching end, function(v) isCrouching = v end)
+addFeatureCard(3, "Auto Jump", "Tự nhảy khi chạm đất", function() return isJumping end, function(v) isJumping = v end)
+lbl(scrollBody, {LayoutOrder = 4, Size = UDim2.new(1, -6, 0, 18), TextColor3 = P.TextLo, TextSize = 10, Text = "DELAY (0.001–1s)", ZIndex = 3})
+
+local inputCard = new("Frame", {LayoutOrder = 5, Size = UDim2.new(1, -6, 0, 54), BackgroundColor3 = P.ItemBg, BackgroundTransparency = 0.28, ZIndex = 3}, scrollBody)
+round(inputCard, UDim.new(0, 10))
+stroke(inputCard)
+lbl(inputCard, {Size = UDim2.new(0.55, 0, 0, 22), Position = UDim2.new(0, 10, 0, 4), TextColor3 = P.TextLo, TextSize = 10, Text = "CROUCH DELAY", ZIndex = 4})
+
+local numBox = new("TextBox", {
+	Size = UDim2.new(0, 68, 0, 20), Position = UDim2.new(1, -76, 0, 5),
+	BackgroundColor3 = P.FieldBg, BackgroundTransparency = 0.2, TextColor3 = P.Accent,
+	Font = Enum.Font.GothamBold, TextSize = 11, Text = "0.1", ClearTextOnFocus = false, ZIndex = 4
+}, inputCard)
+round(numBox, UDim.new(0, 6))
+
+local function applyDelay(val)
+	spamDelay = math.clamp(val, MIN_DELAY, MAX_DELAY)
+	numBox.Text = (string.format("%.3f", spamDelay):gsub("0+$", ""):gsub("%.$", ""))
+end
+
+numBox.FocusLost:Connect(function()
+	applyDelay(tonumber((numBox.Text or ""):gsub(",", ".")) or spamDelay)
+end)
+
+for i, v in ipairs({0.001, 0.05, 0.1, 1}) do
+	local qBtn = new("TextButton", {
+		Size = UDim2.new(0.25, -5, 0, 19), Position = UDim2.new((i - 1) * 0.25, 4, 0, 30),
+		BackgroundColor3 = P.FieldBg, BackgroundTransparency = 0.2, TextColor3 = P.TextHi,
+		Font = Enum.Font.GothamBold, TextSize = 9, Text = tostring(v) .. "s", AutoButtonColor = false, ZIndex = 4
+	}, inputCard)
+	round(qBtn, UDim.new(0, 5))
+	qBtn.MouseButton1Click:Connect(function() applyDelay(v) end)
+end
+
+local didDrag = false
+local function setCollapsed(state)
+	isCollapsed = state
+	targetSize = state and COLLAPSED_SIZE or EXPANDED_SIZE
+	targetCorner = state and 999 or 15
+	topHeader.Visible, scrollBody.Visible, orbExpandBtn.Visible = not state, not state, state
+end
+
+collapseBtn.MouseButton1Click:Connect(function() setCollapsed(true) end)
+attachDrag(
+	rootFrame,
+	orbExpandBtn,
+	function(m) didDrag = m end,
+	function() return targetPos end,
+	function(p) targetPos = p end
+)
+attachDrag(
+	rootFrame,
+	topHeader,
+	function(m) didDrag = m end,
+	function() return targetPos end,
+	function(p) targetPos = p end
+)
+orbExpandBtn.MouseButton1Click:Connect(function() if not didDrag then setCollapsed(false) end end)
+
+local cachedCrouchBtn, lastScan, lastFire = nil, 0, 0
+local function getCrouchButton()
+	if cachedCrouchBtn and cachedCrouchBtn.Parent and cachedCrouchBtn.Visible then return cachedCrouchBtn end
+	if os.clock() - lastScan < 1.0 then return nil end
+	lastScan = os.clock()
+	local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1000, 500)
+	for _, obj in ipairs(playerGui:GetDescendants()) do
+		if (obj:IsA("ImageButton") or obj:IsA("TextButton")) and not obj:IsDescendantOf(ScreenGui) and not obj:IsDescendantOf(DetachedGui) and obj.Visible then
+			local n = obj.Name:lower()
+			if n:find("crouch") or n:find("sit") or n:find("crawl") then cachedCrouchBtn = obj; return obj end
+			local pos, size = obj.AbsolutePosition, obj.AbsoluteSize
+			if size.X >= 40 and size.X <= 130 and math.abs(size.X - size.Y) <= 12
+				and pos.X > vp.X * 0.65 and pos.X < vp.X * 0.90 and pos.Y > vp.Y * 0.60 then
+				cachedCrouchBtn = obj; return obj
+			end
+		end
+	end
+end
+
+task.spawn(function()
+	while ScreenGui.Parent do
+		if isCrouching then
+			local btn = getCrouchButton()
+			if btn and os.clock() - lastFire >= 0.02 then
+				lastFire = os.clock()
+				if typeof(firesignal) == "function" then
+					pcall(firesignal, btn.Activated)
+					pcall(firesignal, btn.MouseButton1Click)
+				else
+					pcall(function() btn:Activate() end)
+				end
+			end
+			local w = math.clamp(spamDelay, MIN_DELAY, MAX_DELAY)
+			task.wait(w < 0.02 and 0.02 or w)
+		else
+			task.wait(0.15)
+		end
+	end
+end)
+
+RunService.Heartbeat:Connect(function()
+	if not isJumping then return end
+	local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+	if hum and hum.Health > 0 and hum.FloorMaterial ~= Enum.Material.Air then
+		hum.Jump = true
+		hum:ChangeState(Enum.HumanoidStateType.Jumping)
+	end
+end)
+
+RunService.RenderStepped:Connect(function(dt)
+	local a = math.clamp(dt * 16, 0, 1)
+	local p = rootFrame.Position
+	rootFrame.Position = UDim2.new(
+		p.X.Scale + (targetPos.X.Scale - p.X.Scale) * a, p.X.Offset + (targetPos.X.Offset - p.X.Offset) * a,
+		p.Y.Scale + (targetPos.Y.Scale - p.Y.Scale) * a, p.Y.Offset + (targetPos.Y.Offset - p.Y.Offset) * a
+	)
+	currentSize = currentSize:Lerp(targetSize, a)
+	rootFrame.Size = UDim2.new(0, currentSize.X, 0, currentSize.Y)
+
+	currentCorner += (targetCorner - currentCorner) * a
+	local rDim = UDim.new(0, math.floor(currentCorner))
+	rootCorner.CornerRadius, bgCorner.CornerRadius, tintCorner.CornerRadius, headerCorner.CornerRadius = rDim, rDim, rDim, rDim
+end)
