@@ -1,0 +1,206 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+
+local LocalPlayer = Players.LocalPlayer
+local AimbotEnabled = false
+local TeamCheck = true
+local AliveCheck = true
+local WallCheck = true
+local Smoothness = 0.75
+local FOVRadius = 120
+
+local function GetGuiParent()
+	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if pg then
+		return pg
+	end
+	local ok, cg = pcall(function()
+		return game:GetService("CoreGui")
+	end)
+	return ok and cg or nil
+end
+
+local guiParent = GetGuiParent()
+if guiParent then
+	local old = guiParent:FindFirstChild("AimFixUI")
+	if old then
+		old:Destroy()
+	end
+
+	local screenGui = Instance.new("ScreenGui")
+	screenGui.Name = "AimFixUI"
+	screenGui.ResetOnSpawn = false
+	screenGui.IgnoreGuiInset = true
+	screenGui.Parent = guiParent
+
+	local fovCircle = Instance.new("Frame")
+	fovCircle.Name = "FOVCircle"
+	fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+	fovCircle.Position = UDim2.new(0.5, 0, 0.5, 0)
+	fovCircle.Size = UDim2.new(0, FOVRadius * 2, 0, FOVRadius * 2)
+	fovCircle.BackgroundTransparency = 1
+	fovCircle.Visible = false
+	fovCircle.Parent = screenGui
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(1, 0)
+	corner.Parent = fovCircle
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(255, 255, 255)
+	stroke.Thickness = 1.5
+	stroke.Parent = fovCircle
+
+	local frame = Instance.new("Frame")
+	frame.Size = UDim2.new(0, 175, 0, 40)
+	frame.Position = UDim2.new(0.05, 0, 0.2, 0)
+	frame.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
+	frame.BackgroundTransparency = 0.2
+	frame.Parent = screenGui
+
+	local fCorner = Instance.new("UICorner")
+	fCorner.CornerRadius = UDim.new(0, 8)
+	fCorner.Parent = frame
+
+	local toggleBtn = Instance.new("TextButton")
+	toggleBtn.Size = UDim2.new(0, 100, 0, 32)
+	toggleBtn.Position = UDim2.new(0, 4, 0, 4)
+	toggleBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+	toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	toggleBtn.Font = Enum.Font.GothamBold
+	toggleBtn.TextSize = 14
+	toggleBtn.Text = "Aim: OFF"
+	toggleBtn.Parent = frame
+
+	local bCorner = Instance.new("UICorner")
+	bCorner.CornerRadius = UDim.new(0, 6)
+	bCorner.Parent = toggleBtn
+
+	local fovBox = Instance.new("TextBox")
+	fovBox.Size = UDim2.new(0, 62, 0, 32)
+	fovBox.Position = UDim2.new(0, 109, 0, 4)
+	fovBox.BackgroundColor3 = Color3.fromRGB(45, 45, 50)
+	fovBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+	fovBox.Font = Enum.Font.GothamBold
+	fovBox.TextSize = 14
+	fovBox.Text = tostring(FOVRadius)
+	fovBox.ClearTextOnFocus = false
+	fovBox.Parent = frame
+
+	local iCorner = Instance.new("UICorner")
+	iCorner.CornerRadius = UDim.new(0, 6)
+	iCorner.Parent = fovBox
+
+	local dragging, dragInput, dragStart, startPos
+	frame.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = frame.Position
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+
+	frame.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if input == dragInput and dragging then
+			local delta = input.Position - dragStart
+			frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+		end
+	end)
+
+	toggleBtn.MouseButton1Click:Connect(function()
+		AimbotEnabled = not AimbotEnabled
+		fovCircle.Visible = AimbotEnabled
+		if AimbotEnabled then
+			toggleBtn.Text = "Aim: ON"
+			toggleBtn.BackgroundColor3 = Color3.fromRGB(50, 200, 80)
+		else
+			toggleBtn.Text = "Aim: OFF"
+			toggleBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+		end
+	end)
+
+	fovBox.FocusLost:Connect(function()
+		local n = tonumber(fovBox.Text)
+		if n and n > 0 then
+			FOVRadius = math.clamp(n, 10, 1000)
+		end
+		fovBox.Text = tostring(FOVRadius)
+		fovCircle.Size = UDim2.new(0, FOVRadius * 2, 0, FOVRadius * 2)
+	end)
+end
+
+local function IsClear(camera, head, character)
+	if not WallCheck then
+		return true
+	end
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignore = {camera, character}
+	if LocalPlayer.Character then
+		table.insert(ignore, LocalPlayer.Character)
+	end
+	params.FilterDescendantsInstances = ignore
+	params.IgnoreWater = true
+
+	local hit = Workspace:Raycast(camera.CFrame.Position, head.Position - camera.CFrame.Position, params)
+	return hit == nil
+end
+
+local function GetTargetHead(camera)
+	local center = Vector2.new(camera.ViewportSize.X * 0.5, camera.ViewportSize.Y * 0.5)
+	local bestHead = nil
+	local bestDist = FOVRadius
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			local sameTeam = TeamCheck and plr.Team ~= nil and LocalPlayer.Team ~= nil and plr.Team == LocalPlayer.Team
+			if not sameTeam then
+				local char = plr.Character
+				local hum = char and char:FindFirstChildOfClass("Humanoid")
+				local head = char and char:FindFirstChild("Head")
+				local aliveOk = (not AliveCheck) or (hum and hum.Health > 0)
+
+				if char and hum and head and head:IsA("BasePart") and aliveOk then
+					local pos, onScreen = camera:WorldToViewportPoint(head.Position)
+					if onScreen then
+						local dist = (Vector2.new(pos.X, pos.Y) - center).Magnitude
+						if dist <= bestDist and IsClear(camera, head, char) then
+							bestDist = dist
+							bestHead = head
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return bestHead
+end
+
+RunService.RenderStepped:Connect(function()
+	if not AimbotEnabled then
+		return
+	end
+	local camera = Workspace.CurrentCamera
+	if not camera then
+		return
+	end
+	local head = GetTargetHead(camera)
+	if head then
+		local desired = CFrame.new(camera.CFrame.Position, head.Position)
+		camera.CFrame = camera.CFrame:Lerp(desired, Smoothness)
+	end
+end)
