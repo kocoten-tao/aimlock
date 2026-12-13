@@ -1,0 +1,73 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+local isJumping = false
+
+-- Xóa GUI cũ nếu đã tồn tại để tránh bị trùng lặp khi chạy lại script
+local guiName = "AutoJumpToggleGui"
+pcall(function()
+    if CoreGui:FindFirstChild(guiName) then
+        CoreGui[guiName]:Destroy()
+    elseif LocalPlayer:WaitForChild("PlayerGui"):FindFirstChild(guiName) then
+        LocalPlayer.PlayerGui[guiName]:Destroy()
+    end
+end)
+
+-- Tạo ScreenGui (Ưu tiên CoreGui để không bị mất khi nhân vật chết/respawn)
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = guiName
+ScreenGui.ResetOnSpawn = false
+
+local success = pcall(function()
+    ScreenGui.Parent = CoreGui
+end)
+if not success then
+    ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+end
+
+-- Tạo nút bấm bật/tắt
+local ToggleButton = Instance.new("TextButton")
+ToggleButton.Name = "ToggleBtn"
+ToggleButton.Size = UDim2.new(0, 140, 0, 45)
+ToggleButton.Position = UDim2.new(0.5, -70, 0.1, 0) -- Vị trí phía trên giữa màn hình
+ToggleButton.BackgroundColor3 = Color3.fromRGB(220, 53, 69) -- Màu đỏ (Tắt)
+ToggleButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+ToggleButton.Font = Enum.Font.GothamBold
+ToggleButton.TextSize = 14
+ToggleButton.Text = "Auto Jump: OFF"
+ToggleButton.Active = true
+ToggleButton.Draggable = true -- Cho phép dùng chuột hoặc ngón tay kéo di chuyển nút
+ToggleButton.Parent = ScreenGui
+
+-- Bo tròn góc nút bấm cho đẹp mắt
+local UICorner = Instance.new("UICorner")
+UICorner.CornerRadius = UDim.new(0, 8)
+UICorner.Parent = ToggleButton
+
+-- Sự kiện khi ấn vào nút
+ToggleButton.MouseButton1Click:Connect(function()
+    isJumping = not isJumping
+    if isJumping then
+        ToggleButton.Text = "Auto Jump: ON"
+        ToggleButton.BackgroundColor3 = Color3.fromRGB(40, 167, 69) -- Màu xanh lá (Bật)
+    else
+        ToggleButton.Text = "Auto Jump: OFF"
+        ToggleButton.BackgroundColor3 = Color3.fromRGB(220, 53, 69) -- Màu đỏ (Tắt)
+    end
+end)
+
+-- Vòng lặp kiểm tra và thực hiện nhảy liên tục ngay khi chạm đất
+RunService.Heartbeat:Connect(function()
+    if isJumping then
+        local character = LocalPlayer.Character
+        if character then
+            local humanoid = character:FindFirstChildOfClass("Humanoid")
+            -- Chỉ kích hoạt nhảy khi nhân vật còn sống và đang đứng trên mặt đất
+            if humanoid and humanoid.Health > 0 and humanoid.FloorMaterial ~= Enum.Material.Air then
+                humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+            end
+        end
+    end
+end)
