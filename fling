@@ -1,0 +1,497 @@
+-- fling v10
+repeat wait() until game:IsLoaded()
+
+local player = game.Players.LocalPlayer
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local UIS = game:GetService("UserInputService")
+local pgui = player:WaitForChild("PlayerGui")
+local camera = workspace.CurrentCamera
+
+-- Xóa bản cũ để tránh lỗi giao diện
+if pgui:FindFirstChild("ZenHub_Final") then pgui.ZenHub_Final:Destroy() end
+
+local MasterGui = Instance.new("ScreenGui")
+MasterGui.Name = "ZenHub_Final"
+MasterGui.Parent = pgui
+MasterGui.ResetOnSpawn = false
+MasterGui.DisplayOrder = 100
+
+local isScriptRunning = true
+local steppedConn
+
+local function shutdownScript()
+	if not isScriptRunning then return end
+	isScriptRunning = false
+	if steppedConn and steppedConn.Connected then
+		steppedConn:Disconnect()
+	end
+	if MasterGui and MasterGui.Parent then
+		MasterGui:Destroy()
+	end
+end
+
+-- Kéo thả mượt qua UIS (ngưỡng 3px giúp bắt kéo nhạy trên cảm ứng & chuột)
+local function makeDraggable(dragHandle, targetFrame, dragThreshold)
+	local threshold = dragThreshold or 3
+	local dragging = false
+	local dragInput = nil
+	local dragStart = Vector2.zero
+	local startPos = targetFrame.Position
+	local moved = false
+
+	dragHandle.InputBegan:Connect(function(input)
+		if not isScriptRunning then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragInput = input
+			dragStart = input.Position
+			startPos = targetFrame.Position
+			moved = false
+
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					if dragInput == input then
+						dragging = false
+						dragInput = nil
+					end
+					task.delay(0.05, function()
+						moved = false
+					end)
+				end
+			end)
+		end
+	end)
+
+	UIS.InputChanged:Connect(function(input)
+		if not isScriptRunning or not dragging or input ~= dragInput then return end
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			local delta = input.Position - dragStart
+			if delta.Magnitude > threshold then
+				moved = true
+			end
+			targetFrame.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+
+	return function()
+		return moved
+	end
+end
+
+-- --- HÌNH TRÒN MÀU ĐEN BÊN NGOÀI, CHỮ "fling" MÀU TRẮNG KHÔNG IN ĐẬM ---
+local OpenBtn = Instance.new("TextButton")
+OpenBtn.Name = "FloatingBtn"
+OpenBtn.Parent = MasterGui
+OpenBtn.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+OpenBtn.BackgroundTransparency = 0
+OpenBtn.Position = UDim2.new(0.04, 0, 0.42, 0)
+OpenBtn.Size = UDim2.new(0, 46, 0, 46)
+OpenBtn.Text = "fling"
+OpenBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+OpenBtn.Font = Enum.Font.Gotham
+OpenBtn.TextSize = 11
+OpenBtn.AutoButtonColor = false
+OpenBtn.Active = true
+OpenBtn.Draggable = false
+
+Instance.new("UICorner", OpenBtn).CornerRadius = UDim.new(1, 0)
+
+local wasOpenBtnDragged = makeDraggable(OpenBtn, OpenBtn, 5)
+
+-- --- MENU CHÍNH KÍCH THƯỚC 196×326 ---
+local PANEL_WIDTH = 196
+local FULL_HEIGHT = 326
+local COMPACT_HEIGHT = 96
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Parent = MasterGui
+MainFrame.BackgroundColor3 = Color3.fromRGB(13, 15, 21)
+MainFrame.BackgroundTransparency = 0.05
+MainFrame.Position = UDim2.new(0.14, 0, 0.25, 0)
+MainFrame.Size = UDim2.new(0, PANEL_WIDTH, 0, FULL_HEIGHT)
+MainFrame.ClipsDescendants = true
+MainFrame.Visible = false
+MainFrame.Active = true
+MainFrame.Draggable = false
+Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 11)
+
+makeDraggable(MainFrame, MainFrame, 3)
+
+local MainGrad = Instance.new("UIGradient", MainFrame)
+MainGrad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(20, 24, 36)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(12, 14, 20))
+})
+MainGrad.Rotation = 90
+
+local MainStroke = Instance.new("UIStroke", MainFrame)
+MainStroke.Color = Color3.fromRGB(255, 255, 255)
+MainStroke.Transparency = 0.18
+MainStroke.Thickness = 1.5
+
+-- --- NỘI DUNG BÊN TRONG THU NHỎ GỌN ---
+local TopBar = Instance.new("Frame")
+TopBar.Parent = MainFrame
+TopBar.Size = UDim2.new(1, -24, 0, 26)
+TopBar.Position = UDim2.new(0, 12, 0, 10)
+TopBar.BackgroundColor3 = Color3.fromRGB(24, 29, 42)
+TopBar.BackgroundTransparency = 0.2
+TopBar.BorderSizePixel = 0
+TopBar.Active = true
+TopBar.ZIndex = 2
+Instance.new("UICorner", TopBar).CornerRadius = UDim.new(0, 8)
+
+makeDraggable(TopBar, MainFrame, 3)
+
+local CloseBtn = Instance.new("TextButton", TopBar)
+CloseBtn.Size = UDim2.new(0, 18, 0, 18)
+CloseBtn.Position = UDim2.new(1, -22, 0.5, -9)
+CloseBtn.BackgroundColor3 = Color3.fromRGB(239, 68, 68)
+CloseBtn.BackgroundTransparency = 0.72
+CloseBtn.Text = "×"
+CloseBtn.TextColor3 = Color3.fromRGB(255, 110, 110)
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 13
+CloseBtn.ZIndex = 3
+Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 5)
+
+local Title = Instance.new("TextLabel", TopBar)
+Title.Size = UDim2.new(1, -28, 1, 0)
+Title.Position = UDim2.new(0, 8, 0, 0)
+Title.Text = "fling v10"
+Title.TextColor3 = Color3.fromRGB(248, 250, 252)
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.BackgroundTransparency = 1
+Title.Font = Enum.Font.GothamBold
+Title.TextSize = 11
+Title.ZIndex = 3
+
+-- --- THANH KÉO NAME ---
+local PullHandle = Instance.new("TextButton", MainFrame)
+PullHandle.Name = "PullHandle"
+PullHandle.Size = UDim2.new(1, -28, 0, 18)
+PullHandle.Position = UDim2.new(0, 14, 0, 40)
+PullHandle.BackgroundColor3 = Color3.fromRGB(26, 32, 46)
+PullHandle.BackgroundTransparency = 0.15
+PullHandle.Text = "NAME ▲"
+PullHandle.TextColor3 = Color3.fromRGB(226, 232, 240)
+PullHandle.Font = Enum.Font.GothamBold
+PullHandle.TextSize = 9
+PullHandle.AutoButtonColor = false
+PullHandle.Active = true
+PullHandle.ZIndex = 2
+Instance.new("UICorner", PullHandle).CornerRadius = UDim.new(0, 5)
+
+local PullStroke = Instance.new("UIStroke", PullHandle)
+PullStroke.Color = Color3.fromRGB(100, 116, 139)
+PullStroke.Transparency = 0.45
+PullStroke.Thickness = 1
+
+local ScrollingFrame = Instance.new("ScrollingFrame", MainFrame)
+ScrollingFrame.Size = UDim2.new(1, -28, 1, -104)
+ScrollingFrame.Position = UDim2.new(0, 14, 0, 62)
+ScrollingFrame.BackgroundColor3 = Color3.fromRGB(18, 21, 30)
+ScrollingFrame.BackgroundTransparency = 0.35
+ScrollingFrame.BorderSizePixel = 0
+ScrollingFrame.ScrollBarThickness = 2
+ScrollingFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+ScrollingFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+ScrollingFrame.ZIndex = 2
+Instance.new("UICorner", ScrollingFrame).CornerRadius = UDim.new(0, 7)
+
+local UIPadding = Instance.new("UIPadding", ScrollingFrame)
+UIPadding.PaddingTop = UDim.new(0, 4)
+UIPadding.PaddingBottom = UDim.new(0, 4)
+UIPadding.PaddingLeft = UDim.new(0, 4)
+UIPadding.PaddingRight = UDim.new(0, 4)
+
+local UIListLayout = Instance.new("UIListLayout", ScrollingFrame)
+UIListLayout.Padding = UDim.new(0, 4)
+UIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+-- --- CHỈ HIỆN CHỮ MÀU CẦU VỒNG KHI TẮT ---
+local RainbowCloseLabel = Instance.new("TextLabel")
+RainbowCloseLabel.Name = "CloseRainbowText"
+RainbowCloseLabel.Parent = MasterGui
+RainbowCloseLabel.Size = UDim2.new(0, 280, 0, 36)
+RainbowCloseLabel.Position = UDim2.new(0.5, -140, 0.22, 0)
+RainbowCloseLabel.BackgroundTransparency = 1
+RainbowCloseLabel.Text = "địt mẹ mày còn chó ngu"
+RainbowCloseLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+RainbowCloseLabel.Font = Enum.Font.GothamBlack
+RainbowCloseLabel.TextSize = 18
+RainbowCloseLabel.TextWrapped = true
+RainbowCloseLabel.Visible = false
+RainbowCloseLabel.ZIndex = 25
+
+local RainbowCloseGrad = Instance.new("UIGradient", RainbowCloseLabel)
+RainbowCloseGrad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 59, 48)),
+	ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 149, 0)),
+	ColorSequenceKeypoint.new(0.34, Color3.fromRGB(255, 204, 0)),
+	ColorSequenceKeypoint.new(0.51, Color3.fromRGB(52, 199, 89)),
+	ColorSequenceKeypoint.new(0.68, Color3.fromRGB(0, 199, 190)),
+	ColorSequenceKeypoint.new(0.85, Color3.fromRGB(88, 86, 214)),
+	ColorSequenceKeypoint.new(1.00, Color3.fromRGB(255, 45, 85))
+})
+
+local RainbowCloseStroke = Instance.new("UIStroke", RainbowCloseLabel)
+RainbowCloseStroke.Color = Color3.fromRGB(10, 12, 18)
+RainbowCloseStroke.Thickness = 1.6
+
+-- --- ANTI FLING (TỰ ĐỘNG BẬT SẴN) ---
+local AntiFlingEnabled = true
+local IsFlinging = false
+local IsListHidden = false
+
+local AntiFlingBtn = Instance.new("TextButton", MainFrame)
+AntiFlingBtn.Size = UDim2.new(1, -28, 0, 24)
+AntiFlingBtn.Position = UDim2.new(0, 14, 1, -34)
+AntiFlingBtn.BackgroundColor3 = Color3.fromRGB(16, 145, 110)
+AntiFlingBtn.Text = "ANTI FLING: ACTIVE"
+AntiFlingBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+AntiFlingBtn.Font = Enum.Font.GothamBold
+AntiFlingBtn.TextSize = 9
+AntiFlingBtn.ZIndex = 2
+Instance.new("UICorner", AntiFlingBtn).CornerRadius = UDim.new(0, 6)
+
+local AntiStroke = Instance.new("UIStroke", AntiFlingBtn)
+AntiStroke.Color = Color3.fromRGB(52, 211, 153)
+AntiStroke.Transparency = 0.25
+AntiStroke.Thickness = 1
+
+local function refreshAntiFlingUI()
+	AntiFlingBtn.Text = AntiFlingEnabled and "ANTI FLING: ACTIVE" or "ANTI FLING: OFF"
+	TweenService:Create(AntiFlingBtn, TweenInfo.new(0.18), {
+		BackgroundColor3 = AntiFlingEnabled and Color3.fromRGB(16, 145, 110) or Color3.fromRGB(65, 24, 28)
+	}):Play()
+	AntiStroke.Color = AntiFlingEnabled and Color3.fromRGB(52, 211, 153) or Color3.fromRGB(239, 68, 68)
+end
+
+local function setListHidden(hidden)
+	IsListHidden = hidden
+	ScrollingFrame.Visible = not hidden
+	PullHandle.Text = hidden and "NAME ▼" or "NAME ▲"
+	TweenService:Create(MainFrame, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Size = UDim2.new(0, PANEL_WIDTH, 0, hidden and COMPACT_HEIGHT or FULL_HEIGHT)
+	}):Play()
+end
+
+local pulling = false
+local pullInput = nil
+local pullStartPos = Vector2.zero
+local pullFrameStartPos = MainFrame.Position
+local pullMovedVertical = false
+local pullMovedAny = false
+
+PullHandle.InputBegan:Connect(function(input)
+	if not isScriptRunning then return end
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		pulling = true
+		pullInput = input
+		pullStartPos = input.Position
+		pullFrameStartPos = MainFrame.Position
+		pullMovedVertical = false
+		pullMovedAny = false
+		input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				if not pullMovedAny then
+					setListHidden(not IsListHidden)
+				end
+				if pullInput == input then
+					pulling = false
+					pullInput = nil
+				end
+			end
+		end)
+	end
+end)
+
+UIS.InputChanged:Connect(function(input)
+	if not isScriptRunning or not pulling or input ~= pullInput then return end
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		local delta = input.Position - pullStartPos
+		if delta.Magnitude > 3 then
+			pullMovedAny = true
+			MainFrame.Position = UDim2.new(
+				pullFrameStartPos.X.Scale,
+				pullFrameStartPos.X.Offset + delta.X,
+				pullFrameStartPos.Y.Scale,
+				pullFrameStartPos.Y.Offset + delta.Y
+			)
+		end
+		if not pullMovedVertical then
+			if delta.Y < -12 then
+				pullMovedVertical = true
+				setListHidden(true)
+			elseif delta.Y > 12 then
+				pullMovedVertical = true
+				setListHidden(false)
+			end
+		end
+	end
+end)
+
+OpenBtn.MouseButton1Click:Connect(function()
+	if not isScriptRunning or wasOpenBtnDragged() then return end
+	MainFrame.Size = UDim2.new(0, PANEL_WIDTH, 0, IsListHidden and COMPACT_HEIGHT or FULL_HEIGHT)
+	MainFrame.Visible = not MainFrame.Visible
+	if MainFrame.Visible then
+		RainbowCloseLabel.Visible = false
+	end
+end)
+
+CloseBtn.MouseButton1Click:Connect(function()
+	AntiFlingEnabled = false
+	MainFrame.Visible = false
+	OpenBtn.Visible = false
+	if steppedConn and steppedConn.Connected then
+		steppedConn:Disconnect()
+	end
+	RainbowCloseLabel.Visible = true
+	task.delay(1.5, function()
+		if isScriptRunning then
+			shutdownScript()
+		end
+	end)
+end)
+
+steppedConn = RunService.Stepped:Connect(function()
+	if not isScriptRunning then return end
+	if AntiFlingEnabled and not IsFlinging then
+		local char = player.Character
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		if root then
+			root.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+			if root.AssemblyLinearVelocity.Magnitude > 100 then
+				root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+			end
+		end
+	end
+end)
+
+AntiFlingBtn.MouseButton1Click:Connect(function()
+	AntiFlingEnabled = not AntiFlingEnabled
+	refreshAntiFlingUI()
+end)
+
+-- --- CHỨC NĂNG FLING 3D ---
+local function flingPlayer(targetPlayer, statusDot)
+	local char = player.Character
+	local lrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local targetChar = targetPlayer.Character
+	local trp = targetChar and targetChar:FindFirstChild("HumanoidRootPart")
+	local targetHum = targetChar and targetChar:FindFirstChildOfClass("Humanoid")
+
+	if lrp and trp and hum and targetHum then
+		IsFlinging = true
+		statusDot.BackgroundColor3 = Color3.fromRGB(52, 211, 153)
+		local oldPos = lrp.CFrame
+		camera.CameraSubject = targetHum
+
+		local bav = Instance.new("BodyAngularVelocity", lrp)
+		bav.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
+		bav.AngularVelocity = Vector3.new(1000000, 1000000, 1000000)
+		local bv = Instance.new("BodyVelocity", lrp)
+		bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+		bv.Velocity = Vector3.new(1000000, 1000000, 1000000)
+
+		local connection
+		local timer = 0
+		connection = RunService.Heartbeat:Connect(function()
+			if targetChar and trp and targetHum.Health > 0 then
+				timer = timer + 0.6
+				local ySweep = math.sin(timer * 2.5) * 4
+				local xSweep = math.cos(timer * 2) * 3
+				local zSweep = math.sin(timer * 1.5) * 5
+				lrp.CFrame = trp.CFrame * CFrame.new(xSweep, ySweep, zSweep) * CFrame.Angles(math.rad(90), math.random(-20, 20), math.random(-20, 20))
+				lrp.AssemblyLinearVelocity = Vector3.new(1000000, 1000000, 1000000)
+				for _, part in pairs(char:GetDescendants()) do
+					if part:IsA("BasePart") then part.CanCollide = false end
+				end
+			else
+				connection:Disconnect()
+			end
+		end)
+
+		task.wait(1.2)
+		connection:Disconnect()
+		bav:Destroy()
+		bv:Destroy()
+		lrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+		lrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+		for _, part in pairs(char:GetDescendants()) do if part:IsA("BasePart") then part.CanCollide = true end end
+		lrp.CFrame = oldPos
+		camera.CameraSubject = hum
+		hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+		task.wait(0.1)
+		IsFlinging = false
+		statusDot.BackgroundColor3 = Color3.fromRGB(248, 113, 113)
+	end
+end
+
+local function updateList()
+	if not isScriptRunning then return end
+	for _, child in pairs(ScrollingFrame:GetChildren()) do
+		if child:IsA("TextButton") then child:Destroy() end
+	end
+	local order = 0
+	for _, p in pairs(game.Players:GetPlayers()) do
+		if p ~= player then
+			order += 1
+			local btn = Instance.new("TextButton", ScrollingFrame)
+			btn.LayoutOrder = order
+			btn.Size = UDim2.new(1, 0, 0, 24)
+			btn.BackgroundColor3 = Color3.fromRGB(30, 36, 50)
+			btn.Text = "  " .. (p.DisplayName or p.Name)
+			btn.TextColor3 = Color3.fromRGB(241, 245, 249)
+			btn.Font = Enum.Font.GothamMedium
+			btn.TextSize = 10
+			btn.TextXAlignment = Enum.TextXAlignment.Left
+			btn.ZIndex = 3
+			Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+
+			local btnStroke = Instance.new("UIStroke", btn)
+			btnStroke.Color = Color3.fromRGB(100, 116, 139)
+			btnStroke.Transparency = 0.55
+			btnStroke.Thickness = 1
+
+			local StatusDot = Instance.new("Frame", btn)
+			StatusDot.Size = UDim2.new(0, 6, 0, 6)
+			StatusDot.Position = UDim2.new(1, -13, 0.5, -3)
+			StatusDot.BackgroundColor3 = Color3.fromRGB(248, 113, 113)
+			StatusDot.ZIndex = 4
+			Instance.new("UICorner", StatusDot).CornerRadius = UDim.new(1, 0)
+
+			btn.MouseButton1Click:Connect(function()
+				if not IsFlinging then flingPlayer(p, StatusDot) end
+			end)
+		end
+	end
+end
+
+-- Hiệu ứng đổi màu viền menu & chữ cầu vồng khi tắt (nút tròn đen chữ "fling" giữ màu trắng)
+task.spawn(function()
+	local hue = 0
+	local gradOffset = 0
+	while isScriptRunning and MasterGui and MasterGui.Parent do
+		hue = (hue + 0.004) % 1
+		gradOffset = (gradOffset + 0.015) % 1
+		local col = Color3.fromHSV(hue, 0.78, 1)
+		MainStroke.Color = col
+		RainbowCloseGrad.Offset = Vector2.new(gradOffset, 0)
+		task.wait(0.03)
+	end
+end)
+
+game.Players.PlayerAdded:Connect(updateList)
+game.Players.PlayerRemoving:Connect(updateList)
+updateList()
