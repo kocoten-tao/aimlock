@@ -1,0 +1,532 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+
+local LocalPlayer = Players.LocalPlayer
+local AimbotEnabled = false
+
+-- Chạy ngầm sẵn trong script, không cần nút bật trên UI
+local AutoTeamCheck = true
+local AutoKillCheck = true
+local WallCheck = true
+local FinishTargetBeforeSwitch = true
+
+local FOVRadius = 120
+local VisualScale = 0.72
+local SwitchMargin = 9999 -- Chỉ nhả khi mục tiêu hiện tại chết, khuất tường hoặc bạn vuốt mạnh
+local SwipeThreshold = 2
+local HeadOffset = Vector3.zero -- Luôn = 0, aim thẳng tâm đầu không lệch
+local RetaliateWindow = 2.5
+
+-- Vị trí mặc định đúng chỗ trên ảnh (góc trên bên trái, dưới nút menu)
+local DefaultCardPos = UDim2.new(0.06, 0, 0.16, 0)
+local SavedCardPos = _G.AimFixSavedCardPos or DefaultCardPos
+
+local currentTarget = nil
+local previousTarget = nil
+local lastHardSwipeTime = 0
+local lastAttackerHead = nil
+local lastAttackTime = 0
+local lastKnownHealth = nil
+
+local function GetGuiParent()
+	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if pg then
+		return pg
+	end
+	local ok, cg = pcall(function()
+		return game:GetService("CoreGui")
+	end)
+	return ok and cg or nil
+end
+
+local function GetVisualDiameter()
+	return math.floor(FOVRadius * 2 * VisualScale)
+end
+
+local fovCircle, fovStroke, fovShadowStroke, centerDot
+local toggleBtn, closeBtn, fovBox, cardStroke
+
+local guiParent = GetGuiParent()
+if guiParent then
+	local old = guiParent:FindFirstChild("AimFixUI")
+	if old then
+		old:Destroy()
+	end
+
+	local screenGui = Instance.new("ScreenGui")
+	screenGui.Name = "AimFixUI"
+	screenGui.ResetOnSpawn = false
+	screenGui.IgnoreGuiInset = true
+	screenGui.Parent = guiParent
+
+	-- Vòng FOV + tâm ở giữa
+	fovCircle = Instance.new("Frame")
+	fovCircle.Name = "FOVCircle"
+	fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+	fovCircle.Position = UDim2.new(0.5, 0, 0.5, 0)
+	fovCircle.Size = UDim2.new(0, GetVisualDiameter(), 0, GetVisualDiameter())
+	fovCircle.BackgroundTransparency = 1
+	fovCircle.Visible = false
+	fovCircle.Parent = screenGui
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(1, 0)
+	corner.Parent = fovCircle
+
+	local shadowFrame = Instance.new("Frame")
+	shadowFrame.Name = "ShadowRing"
+	shadowFrame.Size = UDim2.new(1, 2, 1, 2)
+	shadowFrame.Position = UDim2.new(0, -1, 0, -1)
+	shadowFrame.BackgroundTransparency = 1
+	shadowFrame.Parent = fovCircle
+
+	local shadowCorner = Instance.new("UICorner")
+	shadowCorner.CornerRadius = UDim.new(1, 0)
+	shadowCorner.Parent = shadowFrame
+
+	fovShadowStroke = Instance.new("UIStroke")
+	fovShadowStroke.Color = Color3.fromRGB(10, 12, 16)
+	fovShadowStroke.Thickness = 2.4
+	fovShadowStroke.Transparency = 0.55
+	fovShadowStroke.Parent = shadowFrame
+
+	fovStroke = Instance.new("UIStroke")
+	fovStroke.Color = Color3.fromRGB(255, 255, 255)
+	fovStroke.Thickness = 1.4
+	fovStroke.Transparency = 0.12
+	fovStroke.Parent = fovCircle
+
+	local fovGradient = Instance.new("UIGradient")
+	fovGradient.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(120, 220, 255)),
+		ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 255, 255)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(150, 175, 255))
+	})
+	fovGradient.Rotation = 45
+	fovGradient.Parent = fovStroke
+
+	centerDot = Instance.new("Frame")
+	centerDot.Name = "CenterDot"
+	centerDot.AnchorPoint = Vector2.new(0.5, 0.5)
+	centerDot.Position = UDim2.new(0.5, 0, 0.5, 0)
+	centerDot.Size = UDim2.new(0, 5, 0, 5)
+	centerDot.BackgroundColor3 = Color3.fromRGB(120, 220, 255)
+	centerDot.BorderSizePixel = 0
+	centerDot.Parent = fovCircle
+
+	local dotCorner = Instance.new("UICorner")
+	dotCorner.CornerRadius = UDim.new(1, 0)
+	dotCorner.Parent = centerDot
+
+	local dotStroke = Instance.new("UIStroke")
+	dotStroke.Color = Color3.fromRGB(10, 12, 16)
+	dotStroke.Thickness = 1
+	dotStroke.Transparency = 0.35
+	dotStroke.Parent = centerDot
+
+	-- Khung chữ nhật nhỏ gọn, luôn xuất hiện đúng vị trí đã đặt/lưu
+	local frame = Instance.new("Frame")
+	frame.Name = "CardFrame"
+	frame.Size = UDim2.new(0, 152, 0, 74)
+	frame.Position = SavedCardPos
+	frame.BackgroundColor3 = Color3.fromRGB(18, 20, 24)
+	frame.BackgroundTransparency = 0.05
+	frame.BorderSizePixel = 0
+	frame.Parent = screenGui
+
+	local fCorner = Instance.new("UICorner")
+	fCorner.CornerRadius = UDim.new(0, 8)
+	fCorner.Parent = frame
+
+	cardStroke = Instance.new("UIStroke")
+	cardStroke.Color = Color3.fromRGB(52, 58, 68)
+	cardStroke.Thickness = 1.2
+	cardStroke.Parent = frame
+
+	toggleBtn = Instance.new("TextButton")
+	toggleBtn.Name = "AimToggleBtn"
+	toggleBtn.Size = UDim2.new(0, 108, 0, 24)
+	toggleBtn.Position = UDim2.new(0, 8, 0, 8)
+	toggleBtn.BackgroundColor3 = Color3.fromRGB(36, 40, 48)
+	toggleBtn.Text = "AIM : OFF"
+	toggleBtn.TextColor3 = Color3.fromRGB(235, 95, 105)
+	toggleBtn.Font = Enum.Font.GothamBold
+	toggleBtn.TextSize = 11
+	toggleBtn.BorderSizePixel = 0
+	toggleBtn.AutoButtonColor = false
+	toggleBtn.Parent = frame
+
+	local tCorner = Instance.new("UICorner")
+	tCorner.CornerRadius = UDim.new(0, 5)
+	tCorner.Parent = toggleBtn
+
+	local tStroke = Instance.new("UIStroke")
+	tStroke.Color = Color3.fromRGB(120, 48, 56)
+	tStroke.Thickness = 1
+	tStroke.Parent = toggleBtn
+
+	closeBtn = Instance.new("TextButton")
+	closeBtn.Size = UDim2.new(0, 22, 0, 24)
+	closeBtn.Position = UDim2.new(1, -30, 0, 8)
+	closeBtn.BackgroundColor3 = Color3.fromRGB(32, 24, 26)
+	closeBtn.Text = "×"
+	closeBtn.TextColor3 = Color3.fromRGB(215, 90, 100)
+	closeBtn.Font = Enum.Font.GothamBold
+	closeBtn.TextSize = 13
+	closeBtn.BorderSizePixel = 0
+	closeBtn.AutoButtonColor = false
+	closeBtn.Parent = frame
+
+	local cCorner = Instance.new("UICorner")
+	cCorner.CornerRadius = UDim.new(0, 5)
+	cCorner.Parent = closeBtn
+
+	fovBox = Instance.new("TextBox")
+	fovBox.Size = UDim2.new(1, -16, 0, 28)
+	fovBox.Position = UDim2.new(0, 8, 0, 38)
+	fovBox.BackgroundColor3 = Color3.fromRGB(26, 29, 35)
+	fovBox.TextColor3 = Color3.fromRGB(220, 226, 234)
+	fovBox.PlaceholderText = "120"
+	fovBox.PlaceholderColor3 = Color3.fromRGB(120, 128, 140)
+	fovBox.Font = Enum.Font.GothamMedium
+	fovBox.TextSize = 12
+	fovBox.Text = tostring(FOVRadius)
+	fovBox.ClearTextOnFocus = false
+	fovBox.BorderSizePixel = 0
+	fovBox.Parent = frame
+
+	local iCorner = Instance.new("UICorner")
+	iCorner.CornerRadius = UDim.new(0, 5)
+	iCorner.Parent = fovBox
+
+	local iStroke = Instance.new("UIStroke")
+	iStroke.Color = Color3.fromRGB(45, 50, 60)
+	iStroke.Thickness = 1
+	iStroke.Parent = fovBox
+
+	local function RefreshUI()
+		if AimbotEnabled then
+			toggleBtn.Text = "AIM : ON"
+			toggleBtn.BackgroundColor3 = Color3.fromRGB(24, 62, 42)
+			toggleBtn.TextColor3 = Color3.fromRGB(85, 235, 145)
+			tStroke.Color = Color3.fromRGB(58, 175, 105)
+			cardStroke.Color = Color3.fromRGB(58, 175, 105)
+		else
+			toggleBtn.Text = "AIM : OFF"
+			toggleBtn.BackgroundColor3 = Color3.fromRGB(36, 40, 48)
+			toggleBtn.TextColor3 = Color3.fromRGB(235, 95, 105)
+			tStroke.Color = Color3.fromRGB(120, 48, 56)
+			cardStroke.Color = Color3.fromRGB(52, 58, 68)
+		end
+	end
+
+	local dragging, dragInput, dragStart, startPos
+	frame.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = frame.Position
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+					SavedCardPos = frame.Position
+					_G.AimFixSavedCardPos = frame.Position
+				end
+			end)
+		end
+	end)
+
+	frame.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if input == dragInput and dragging then
+			local delta = input.Position - dragStart
+			frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+			SavedCardPos = frame.Position
+			_G.AimFixSavedCardPos = frame.Position
+		elseif AimbotEnabled and not dragging then
+			if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseMovement then
+				if input.Delta.Magnitude > SwipeThreshold then
+					lastHardSwipeTime = os.clock()
+				end
+			end
+		end
+	end)
+
+	toggleBtn.MouseButton1Click:Connect(function()
+		AimbotEnabled = not AimbotEnabled
+		fovCircle.Visible = AimbotEnabled
+		if not AimbotEnabled then
+			currentTarget = nil
+			previousTarget = nil
+			lastAttackerHead = nil
+		end
+		RefreshUI()
+	end)
+
+	closeBtn.MouseButton1Click:Connect(function()
+		AimbotEnabled = false
+		fovCircle.Visible = false
+		screenGui:Destroy()
+	end)
+
+	fovBox.FocusLost:Connect(function()
+		local n = tonumber(fovBox.Text)
+		if n and n > 0 then
+			FOVRadius = math.clamp(n, 10, 1000)
+		end
+		fovBox.Text = tostring(FOVRadius)
+		fovCircle.Size = UDim2.new(0, GetVisualDiameter(), 0, GetVisualDiameter())
+	end)
+
+	RefreshUI()
+end
+
+local function IsSameTeam(plr)
+	if not AutoTeamCheck then
+		return false
+	end
+	if plr.Team ~= nil and LocalPlayer.Team ~= nil and plr.Team == LocalPlayer.Team then
+		return true
+	end
+	if plr.TeamColor ~= nil and LocalPlayer.TeamColor ~= nil and plr.TeamColor == LocalPlayer.TeamColor and plr.Neutral == false then
+		return true
+	end
+	return false
+end
+
+local function IsAlive(char, hum)
+	if not char or not char.Parent or not hum or not hum.Parent then
+		return false
+	end
+	if not AutoKillCheck then
+		return true
+	end
+	if hum.Health <= 0 or hum:GetState() == Enum.HumanoidStateType.Dead then
+		return false
+	end
+	return true
+end
+
+local function IsClear(camera, head, character)
+	if not WallCheck then
+		return true
+	end
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignore = {camera, character}
+	if LocalPlayer.Character then
+		table.insert(ignore, LocalPlayer.Character)
+	end
+	params.FilterDescendantsInstances = ignore
+	params.IgnoreWater = true
+
+	local hit = Workspace:Raycast(camera.CFrame.Position, head.Position - camera.CFrame.Position, params)
+	if not hit then
+		return true
+	end
+	return hit.Instance:IsDescendantOf(character)
+end
+
+local function IsHeadTargetValid(camera, head)
+	if not head or not head:IsA("BasePart") then
+		return false
+	end
+	local char = head.Parent
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local plr = char and Players:GetPlayerFromCharacter(char)
+	if not plr or plr == LocalPlayer or IsSameTeam(plr) then
+		return false
+	end
+	if not IsAlive(char, hum) then
+		return false
+	end
+	return IsClear(camera, head, char)
+end
+
+-- Tìm kẻ bắn vào người bạn khi máu tụt
+local function DetectAttackerHead()
+	local myChar = LocalPlayer.Character
+	local myRoot = myChar and (myChar:FindFirstChild("HumanoidRootPart") or myChar:FindFirstChild("Head"))
+	if not myRoot or not myRoot:IsA("BasePart") then
+		return nil
+	end
+
+	local bestHead = nil
+	local bestScore = math.huge
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer and not IsSameTeam(plr) then
+			local char = plr.Character
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			local head = char and char:FindFirstChild("Head")
+			local root = char and (char:FindFirstChild("HumanoidRootPart") or head)
+
+			if IsAlive(char, hum) and head and head:IsA("BasePart") and root and root:IsA("BasePart") then
+				local toMe = (myRoot.Position - root.Position)
+				local dist = toMe.Magnitude
+				if dist <= 180 then
+					local lookDir = root.CFrame.LookVector.Unit
+					local dirToMe = toMe.Unit
+					local align = lookDir:Dot(dirToMe)
+					if align > 0.35 then
+						local score = dist * (1.35 - align)
+						if score < bestScore then
+							bestScore = score
+							bestHead = head
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return bestHead
+end
+
+local function HookLocalCharacter(char)
+	if not char then
+		return
+	end
+	local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
+	if not hum then
+		return
+	end
+	lastKnownHealth = hum.Health
+
+	hum.HealthChanged:Connect(function(newHealth)
+		if AimbotEnabled and lastKnownHealth and newHealth < lastKnownHealth then
+			local attackerHead = DetectAttackerHead()
+			if attackerHead and attackerHead ~= currentTarget then
+				if currentTarget then
+					previousTarget = currentTarget
+				end
+				lastAttackerHead = attackerHead
+				lastAttackTime = os.clock()
+			elseif attackerHead then
+				lastAttackerHead = attackerHead
+				lastAttackTime = os.clock()
+			end
+		end
+		lastKnownHealth = newHealth
+	end)
+end
+
+if LocalPlayer.Character then
+	HookLocalCharacter(LocalPlayer.Character)
+end
+LocalPlayer.CharacterAdded:Connect(HookLocalCharacter)
+
+local function EvaluatePlayer(camera, plr, center, maxRadius)
+	if plr == LocalPlayer or IsSameTeam(plr) then
+		return nil
+	end
+	local char = plr.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local head = char and char:FindFirstChild("Head")
+
+	if IsAlive(char, hum) and head and head:IsA("BasePart") then
+		local pos, onScreen = camera:WorldToViewportPoint(head.Position)
+		if onScreen and pos.Z > 0 then
+			local dist = (Vector2.new(pos.X, pos.Y) - center).Magnitude
+			if dist <= maxRadius and IsClear(camera, head, char) then
+				return head, dist
+			end
+		end
+	end
+	return nil
+end
+
+local function GetTargetHead(camera)
+	local center = Vector2.new(camera.ViewportSize.X * 0.5, camera.ViewportSize.Y * 0.5)
+	local effectiveRadius = FOVRadius * VisualScale
+
+	-- 1. Nếu bị bắn mất máu, xử lý thằng vừa bắn mình trước
+	if lastAttackerHead and (os.clock() - lastAttackTime) <= RetaliateWindow then
+		if IsHeadTargetValid(camera, lastAttackerHead) then
+			currentTarget = lastAttackerHead
+			return lastAttackerHead
+		else
+			lastAttackerHead = nil
+		end
+	else
+		lastAttackerHead = nil
+	end
+
+	-- 2. Xử lý xong thằng bị aim rồi mới chuyển qua thằng khác (chỉ nhả khi chết, khuất tường hoặc vuốt mạnh)
+	if FinishTargetBeforeSwitch and currentTarget and IsHeadTargetValid(camera, currentTarget) then
+		local isHardSwipe = (os.clock() - lastHardSwipeTime) <= 0.08
+		if not isHardSwipe then
+			return currentTarget
+		end
+	end
+
+	-- 3. Nếu có mục tiêu cũ vừa bắn dở trước khi bị bắn lén và vẫn hợp lệ thì quay lại xử lý tiếp
+	if previousTarget and IsHeadTargetValid(camera, previousTarget) then
+		currentTarget = previousTarget
+		previousTarget = nil
+		return currentTarget
+	end
+	previousTarget = nil
+
+	if currentTarget and not IsHeadTargetValid(camera, currentTarget) then
+		currentTarget = nil
+	end
+
+	local bestHead = nil
+	local bestDist = effectiveRadius
+	local currentHeadDist = nil
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		local head, dist = EvaluatePlayer(camera, plr, center, effectiveRadius)
+		if head then
+			if head == currentTarget then
+				currentHeadDist = dist
+			end
+			if dist < bestDist then
+				bestDist = dist
+				bestHead = head
+			end
+		end
+	end
+
+	if currentTarget and currentHeadDist and bestHead and bestHead ~= currentTarget then
+		if (currentHeadDist - bestDist) < SwitchMargin then
+			return currentTarget
+		end
+	end
+
+	currentTarget = bestHead
+	return bestHead
+end
+
+RunService.RenderStepped:Connect(function()
+	local camera = Workspace.CurrentCamera
+	if not AimbotEnabled or not camera then
+		return
+	end
+
+	local head = GetTargetHead(camera)
+	if fovStroke and centerDot then
+		if head then
+			fovStroke.Color = Color3.fromRGB(90, 240, 150)
+			fovStroke.Transparency = 0.05
+			centerDot.BackgroundColor3 = Color3.fromRGB(90, 240, 150)
+		else
+			fovStroke.Color = Color3.fromRGB(255, 255, 255)
+			fovStroke.Transparency = 0.12
+			centerDot.BackgroundColor3 = Color3.fromRGB(120, 220, 255)
+		end
+	end
+
+	if head then
+		-- Aim thẳng vào tâm đầu (head.Position + Vector3.zero), không kéo lệch
+		camera.CFrame = CFrame.new(camera.CFrame.Position, head.Position + HeadOffset)
+	end
+end)
