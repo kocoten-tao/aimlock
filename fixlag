@@ -1,0 +1,322 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+local UserGameSettings = UserSettings():GetService("UserGameSettings")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- 1. Giảm đồ họa nhưng giữ nguyên độ sáng gốc
+pcall(function()
+	settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+	UserGameSettings.SavedQualityLevel = Enum.SavedQualitySetting.QualityLevel1
+end)
+
+for _, v in ipairs(Lighting:GetChildren()) do
+	if v:IsA("BlurEffect")
+		or v:IsA("DepthOfFieldEffect")
+		or v:IsA("SunRaysEffect")
+		or v:IsA("BloomEffect")
+		or v:IsA("ColorCorrectionEffect") then
+		pcall(function() v.Enabled = false end)
+	end
+end
+
+-- 2. Danh sách giữ / xóa (giữ đá bao quanh map, chỉ xóa đá vỡ/hố chiêu + hiệu ứng)
+local KEEP_TRASH_KEYWORDS = {
+	"trash", "garbage", "bin", "dumpster", "recycle", "thung rac", "thùng rác", "rac", "rác"
+}
+
+local SEAT_KEYWORDS = {
+	"seat", "chair", "bench", "sofa", "couch", "stool", "ghe", "ghế"
+}
+
+local FOLIAGE_KEYWORDS = {
+	"grass", "leaf", "leaves", "foliage", "bush",
+	"shrub", "tree", "plant", "flower", "fern",
+	"weed", "vine", "bamboo", "palm", "cactus", "moss"
+}
+
+local CRATER_DEBRIS_KEYWORDS = {
+	"debris", "rubble", "chunk", "crater", "shard",
+	"wreck", "fragment", "pebble", "impact", "shockwave",
+	"ring", "aura", "slash", "vfx", "fx", "effect", "eff"
+}
+
+local TEMP_DEBRIS_FOLDERS = {
+	"thrown", "debris", "effects", "fx", "vfx", "craters", "live"
+}
+
+local EFFECT_CLASSES = {
+	"ParticleEmitter", "Beam", "Trail", "Smoke", "Fire", "Sparkles",
+	"Explosion", "Highlight", "SelectionBox", "PointLight", "SpotLight", "SurfaceLight"
+}
+
+local function isEffectClass(obj)
+	for _, cls in ipairs(EFFECT_CLASSES) do
+		if obj:IsA(cls) then
+			return true
+		end
+	end
+	return false
+end
+
+local function matchesAnyKeyword(nameLower, list)
+	for _, kw in ipairs(list) do
+		if string.find(nameLower, kw, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function isTrashCan(obj)
+	local current = obj
+	while current and current ~= Workspace do
+		if matchesAnyKeyword(string.lower(current.Name), KEEP_TRASH_KEYWORDS) then
+			return true
+		end
+		current = current.Parent
+	end
+	return false
+end
+
+local function isInTempDebrisFolder(obj)
+	local current = obj.Parent
+	while current and current ~= Workspace do
+		if current:IsA("Folder") or current:IsA("Model") then
+			local n = string.lower(current.Name)
+			if matchesAnyKeyword(n, TEMP_DEBRIS_FOLDERS) and n ~= "live" then
+				return true
+			end
+		end
+		current = current.Parent
+	end
+	return false
+end
+
+local function isCharacterOrTool(obj)
+	local char = player.Character
+	if char and (obj == char or obj:IsDescendantOf(char)) then
+		return true
+	end
+	if obj:FindFirstAncestorOfClass("Tool") then
+		return true
+	end
+	local modelParent = obj:FindFirstAncestorOfClass("Model")
+	if modelParent and modelParent:FindFirstChildOfClass("Humanoid") then
+		return true
+	end
+	return false
+end
+
+local function isWalkableFloor(part)
+	local s = part.Size
+	if part.Anchored and s.Y <= 6 and (s.X >= 35 or s.Z >= 35) then
+		return true
+	end
+	return false
+end
+
+local function shouldDestroy(obj)
+	if isCharacterOrTool(obj) or isTrashCan(obj) then
+		return false
+	end
+
+	if isEffectClass(obj) then
+		return true
+	end
+
+	if not (obj:IsA("BasePart") or obj:IsA("Model") or obj:IsA("Folder") or obj:IsA("Seat") or obj:IsA("VehicleSeat")) then
+		return false
+	end
+
+	if obj:IsA("Seat") or obj:IsA("VehicleSeat") then
+		return true
+	end
+
+	local nameLower = string.lower(obj.Name)
+	if matchesAnyKeyword(nameLower, SEAT_KEYWORDS) or matchesAnyKeyword(nameLower, FOLIAGE_KEYWORDS) then
+		return true
+	end
+
+	if matchesAnyKeyword(nameLower, CRATER_DEBRIS_KEYWORDS) then
+		if obj:IsA("BasePart") and isWalkableFloor(obj) then
+			return false
+		end
+		return true
+	end
+
+	if obj:IsA("BasePart") then
+		if isWalkableFloor(obj) then
+			return false
+		end
+		if isInTempDebrisFolder(obj) then
+			return true
+		end
+		if not obj.Anchored then
+			return true
+		end
+	end
+
+	return false
+end
+
+local function optimizeObject(obj)
+	if shouldDestroy(obj) then
+		pcall(function() obj:Destroy() end)
+	end
+end
+
+local function scanContainer(container)
+	if not container then return end
+	for _, desc in ipairs(container:GetDescendants()) do
+		optimizeObject(desc)
+	end
+	container.DescendantAdded:Connect(function(desc)
+		task.defer(optimizeObject, desc)
+	end)
+end
+
+scanContainer(Workspace)
+if Workspace.CurrentCamera then
+	scanContainer(Workspace.CurrentCamera)
+end
+Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+	if Workspace.CurrentCamera then
+		scanContainer(Workspace.CurrentCamera)
+	end
+end)
+
+-- 3. Chống rung màn hình (bản tương thích executor, không dùng RenderPriority.Last)
+pcall(function()
+	local roots = {
+		player:FindFirstChildOfClass("PlayerScripts"),
+		player:FindFirstChildOfClass("PlayerGui"),
+		player.Character,
+	}
+	for _, root in ipairs(roots) do
+		if root then
+			for _, obj in ipairs(root:GetDescendants()) do
+				if obj:IsA("LocalScript") or obj:IsA("Script") then
+					local n = string.lower(obj.Name)
+					if string.find(n, "shake", 1, true) or string.find(n, "screenshake", 1, true) then
+						pcall(function() obj.Disabled = true end)
+					end
+				end
+			end
+		end
+	end
+end)
+
+local bindName = "CleanNoShake_Safe"
+pcall(function() RunService:UnbindFromRenderStep(bindName) end)
+
+local camPriority = Enum.RenderPriority.Camera.Value + 2
+local bound = pcall(function()
+	RunService:BindToRenderStep(bindName, camPriority, function()
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hum and hum.CameraOffset ~= Vector3.zero then
+			hum.CameraOffset = Vector3.zero
+		end
+	end)
+end)
+
+if not bound then
+	RunService.RenderStepped:Connect(function()
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hum and hum.CameraOffset ~= Vector3.zero then
+			hum.CameraOffset = Vector3.zero
+		end
+	end)
+end
+
+task.spawn(function()
+	while true do
+		task.wait(0.5)
+		local cam = Workspace.CurrentCamera
+		if cam then
+			for _, child in ipairs(cam:GetChildren()) do
+				local n = string.lower(child.Name)
+				if string.find(n, "shake", 1, true)
+					or child:IsA("BodyPosition")
+					or child:IsA("BodyGyro")
+					or child:IsA("AlignPosition")
+					or child:IsA("AlignOrientation") then
+					pcall(function() child:Destroy() end)
+				end
+			end
+		end
+	end
+end)
+
+-- 4. Bảng FPS khóa cố định bên cạnh thanh máu
+local oldGui = playerGui:FindFirstChild("CleanFPSBadge")
+if oldGui then
+	oldGui:Destroy()
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "CleanFPSBadge"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 999
+gui.Parent = playerGui
+
+local badge = Instance.new("Frame")
+badge.Name = "FPSBadge"
+badge.AnchorPoint = Vector2.new(0.5, 0.5)
+badge.Position = UDim2.new(0.735, 0, 0.088, 0)
+badge.Size = UDim2.new(0, 92, 0, 28)
+badge.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
+badge.BackgroundTransparency = 0.22
+badge.BorderSizePixel = 0
+badge.Active = false
+badge.Selectable = false
+badge.Parent = gui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(1, 0)
+corner.Parent = badge
+
+local stroke = Instance.new("UIStroke")
+stroke.Thickness = 1.2
+stroke.Color = Color3.fromRGB(255, 255, 255)
+stroke.Transparency = 0.78
+stroke.Parent = badge
+
+local fpsLabel = Instance.new("TextLabel")
+fpsLabel.Name = "FPSText"
+fpsLabel.Size = UDim2.new(1, 0, 1, 0)
+fpsLabel.BackgroundTransparency = 1
+fpsLabel.Font = Enum.Font.GothamBold
+fpsLabel.TextSize = 14
+fpsLabel.TextColor3 = Color3.fromRGB(72, 255, 155)
+fpsLabel.Text = "FPS 60"
+fpsLabel.Parent = badge
+
+local frameCount = 0
+local elapsedTime = 0
+
+RunService.RenderStepped:Connect(function(dt)
+	frameCount += 1
+	elapsedTime += dt
+	if elapsedTime >= 0.25 then
+		local fps = math.round(frameCount / elapsedTime)
+		fpsLabel.Text = "FPS " .. tostring(fps)
+
+		if fps >= 55 then
+			fpsLabel.TextColor3 = Color3.fromRGB(72, 255, 155)
+		elseif fps >= 30 then
+			fpsLabel.TextColor3 = Color3.fromRGB(255, 214, 70)
+		else
+			fpsLabel.TextColor3 = Color3.fromRGB(255, 85, 95)
+		end
+
+		frameCount = 0
+		elapsedTime = 0
+	end
+end)
