@@ -1,0 +1,430 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+local UserGameSettings = UserSettings():GetService("UserGameSettings")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local oldGui = playerGui:FindFirstChild("CleanFPSBadge")
+if oldGui then
+	pcall(function() oldGui:Destroy() end)
+end
+
+-- 1. Giảm đồ họa, xóa sương mù, tắt bóng đổ & khóa sáng liên tục (không chờ 0.5s)
+pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
+pcall(function() UserGameSettings.SavedQualityLevel = Enum.SavedQualitySetting.QualityLevel1 end)
+
+local BRIGHTNESS_TARGET = 1.3
+local AMBIENT_TARGET = Color3.fromRGB(72, 72, 72)
+local CLOCK_TIME_TARGET = 14.0
+local isApplyingLighting = false
+
+local function cleanPostFXIn(container)
+	if not container then return end
+	for _, v in ipairs(container:GetDescendants()) do
+		if v:IsA("Atmosphere") then
+			pcall(function() v:Destroy() end)
+		elseif v:IsA("BlurEffect")
+			or v:IsA("DepthOfFieldEffect")
+			or v:IsA("SunRaysEffect")
+			or v:IsA("BloomEffect")
+			or v:IsA("ColorCorrectionEffect") then
+			pcall(function()
+				v.Enabled = false
+				if v:IsA("ColorCorrectionEffect") then
+					v.TintColor = Color3.new(1, 1, 1)
+					v.Brightness = 0
+				end
+			end)
+		end
+	end
+end
+
+local function cleanLightingAndFog()
+	if isApplyingLighting then return end
+	isApplyingLighting = true
+
+	pcall(function()
+		Lighting.GlobalShadows = false
+		Lighting.FogStart = 1e6
+		Lighting.FogEnd = 1e6
+		Lighting.Brightness = BRIGHTNESS_TARGET
+		Lighting.Ambient = AMBIENT_TARGET
+		Lighting.OutdoorAmbient = AMBIENT_TARGET
+		Lighting.ExposureCompensation = 0
+		Lighting.ClockTime = CLOCK_TIME_TARGET
+	end)
+
+	cleanPostFXIn(Lighting)
+	cleanPostFXIn(Workspace.CurrentCamera)
+
+	isApplyingLighting = false
+end
+
+-- Khóa sáng tức thì khi thuộc tính thay đổi
+for _, prop in ipairs({
+	"Brightness", "Ambient", "OutdoorAmbient",
+	"FogEnd", "FogStart", "GlobalShadows",
+	"ExposureCompensation", "ClockTime"
+}) do
+	pcall(function()
+		Lighting:GetPropertyChangedSignal(prop):Connect(function()
+			cleanLightingAndFog()
+		end)
+	end)
+end
+
+-- Khóa sáng liên tục mỗi frame (không chờ 0.5s)
+local lightBindName = "CleanAlwaysBright_Lock"
+pcall(function() RunService:UnbindFromRenderStep(lightBindName) end)
+local boundLight = pcall(function()
+	RunService:BindToRenderStep(lightBindName, Enum.RenderPriority.First.Value, cleanLightingAndFog)
+end)
+if not boundLight then
+	RunService.RenderStepped:Connect(cleanLightingAndFog)
+end
+
+local function hookCharacter(char)
+	if not char then return end
+	cleanLightingAndFog()
+	local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
+	if hum then
+		hum.Died:Connect(function()
+			cleanLightingAndFog()
+		end)
+	end
+end
+
+if player.Character then
+	task.spawn(hookCharacter, player.Character)
+end
+player.CharacterAdded:Connect(function(char)
+	task.spawn(hookCharacter, char)
+end)
+
+cleanLightingAndFog()
+
+Lighting.DescendantAdded:Connect(function(desc)
+	task.defer(function()
+		if desc:IsA("Atmosphere") then
+			pcall(function() desc:Destroy() end)
+		elseif desc:IsA("BlurEffect")
+			or desc:IsA("DepthOfFieldEffect")
+			or desc:IsA("SunRaysEffect")
+			or desc:IsA("BloomEffect")
+			or desc:IsA("ColorCorrectionEffect") then
+			pcall(function()
+				desc.Enabled = false
+				if desc:IsA("ColorCorrectionEffect") then
+					desc.TintColor = Color3.new(1, 1, 1)
+					desc.Brightness = 0
+				end
+			end)
+		end
+	end)
+end)
+
+-- 2. Danh sách giữ / xóa (giữ đá bao quanh map, chỉ xóa đá vỡ/hố chiêu + hiệu ứng, giữ phụ kiện/đầu/người chơi)
+local KEEP_TRASH_KEYWORDS = {
+	"trash", "garbage", "bin", "dumpster", "recycle", "thung rac", "thùng rác", "rac", "rác"
+}
+
+local SEAT_KEYWORDS = {
+	"seat", "chair", "bench", "sofa", "couch", "stool", "ghe", "ghế"
+}
+
+local FOLIAGE_KEYWORDS = {
+	"grass", "leaf", "leaves", "foliage", "bush",
+	"shrub", "tree", "plant", "flower", "fern",
+	"weed", "vine", "bamboo", "palm", "cactus", "moss"
+}
+
+local CRATER_DEBRIS_KEYWORDS = {
+	"debris", "rubble", "chunk", "crater", "shard",
+	"wreck", "fragment", "pebble", "impact", "shockwave",
+	"ring", "aura", "slash", "vfx", "fx", "effect", "eff"
+}
+
+local TEMP_DEBRIS_FOLDERS = {
+	"thrown", "debris", "effects", "fx", "vfx", "craters", "live"
+}
+
+local EFFECT_CLASSES = {
+	"ParticleEmitter", "Beam", "Trail", "Smoke", "Fire", "Sparkles",
+	"Explosion", "Highlight", "SelectionBox", "PointLight", "SpotLight", "SurfaceLight"
+}
+
+local function isEffectClass(obj)
+	for _, cls in ipairs(EFFECT_CLASSES) do
+		if obj:IsA(cls) then
+			return true
+		end
+	end
+	return false
+end
+
+local function matchesAnyKeyword(nameLower, list)
+	for _, kw in ipairs(list) do
+		if string.find(nameLower, kw, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function isTrashCan(obj)
+	local current = obj
+	while current and current ~= Workspace do
+		if matchesAnyKeyword(string.lower(current.Name), KEEP_TRASH_KEYWORDS) then
+			return true
+		end
+		current = current.Parent
+	end
+	return false
+end
+
+local function isNearAnyPlayerHead(obj)
+	local pos
+	if obj:IsA("BasePart") then
+		pos = obj.Position
+	elseif obj:IsA("Attachment") then
+		pos = obj.WorldPosition
+	elseif obj:IsA("PVInstance") then
+		local ok, cf = pcall(function() return obj:GetPivot() end)
+		if ok and cf then pos = cf.Position end
+	else
+		local parent = obj.Parent
+		if parent and parent:IsA("BasePart") then
+			pos = parent.Position
+		elseif parent and parent:IsA("Attachment") then
+			pos = parent.WorldPosition
+		end
+	end
+
+	if not pos then return false end
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		local char = plr.Character
+		local head = char and char:FindFirstChild("Head")
+		if head and head:IsA("BasePart") then
+			local delta = pos - head.Position
+			if delta.Magnitude <= 9.5 and delta.Y >= -2.0 then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function isCharacterOrAccessory(obj)
+	if obj:IsA("BillboardGui") then
+		return true
+	end
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		local char = plr.Character
+		if char and (obj == char or obj:IsDescendantOf(char)) then
+			return true
+		end
+	end
+
+	if obj:FindFirstAncestorOfClass("Tool")
+		or obj:FindFirstAncestorOfClass("Accessory")
+		or obj:FindFirstAncestorOfClass("Accoutrement") then
+		return true
+	end
+
+	local modelParent = obj:FindFirstAncestorOfClass("Model")
+	if modelParent and modelParent:FindFirstChildOfClass("Humanoid") then
+		return true
+	end
+
+	local current = obj
+	while current and current ~= Workspace do
+		local n = string.lower(current.Name)
+		if n == "head"
+			or string.find(n, "overhead", 1, true)
+			or string.find(n, "headfx", 1, true)
+			or string.find(n, "nametag", 1, true)
+			or string.find(n, "crown", 1, true)
+			or string.find(n, "halo", 1, true) then
+			return true
+		end
+		current = current.Parent
+	end
+
+	return isNearAnyPlayerHead(obj)
+end
+
+local function isInTempDebrisFolder(obj)
+	local current = obj.Parent
+	while current and current ~= Workspace do
+		if current:IsA("Folder") or current:IsA("Model") then
+			local n = string.lower(current.Name)
+			if matchesAnyKeyword(n, TEMP_DEBRIS_FOLDERS) and n ~= "live" then
+				return true
+			end
+		end
+		current = current.Parent
+	end
+	return false
+end
+
+local function isWalkableFloor(part)
+	local s = part.Size
+	if part.Anchored and s.Y <= 6 and (s.X >= 35 or s.Z >= 35) then
+		return true
+	end
+	return false
+end
+
+local function shouldDestroy(obj)
+	if isCharacterOrAccessory(obj) or isTrashCan(obj) then
+		return false
+	end
+
+	if isEffectClass(obj) then
+		return true
+	end
+
+	if not (obj:IsA("BasePart") or obj:IsA("Model") or obj:IsA("Folder") or obj:IsA("Seat") or obj:IsA("VehicleSeat")) then
+		return false
+	end
+
+	if obj:IsA("Seat") or obj:IsA("VehicleSeat") then
+		return true
+	end
+
+	local nameLower = string.lower(obj.Name)
+	if matchesAnyKeyword(nameLower, SEAT_KEYWORDS) or matchesAnyKeyword(nameLower, FOLIAGE_KEYWORDS) then
+		return true
+	end
+
+	if matchesAnyKeyword(nameLower, CRATER_DEBRIS_KEYWORDS) then
+		if obj:IsA("BasePart") and isWalkableFloor(obj) then
+			return false
+		end
+		return true
+	end
+
+	if obj:IsA("BasePart") then
+		if isWalkableFloor(obj) then
+			return false
+		end
+		if isInTempDebrisFolder(obj) then
+			return true
+		end
+		if not obj.Anchored then
+			return true
+		end
+	end
+
+	return false
+end
+
+local function optimizeObject(obj)
+	if shouldDestroy(obj) then
+		pcall(function() obj:Destroy() end)
+		return
+	end
+
+	if obj:IsA("BasePart") then
+		pcall(function() obj.CastShadow = false end)
+	end
+end
+
+local function scanContainer(container)
+	if not container then return end
+	for _, desc in ipairs(container:GetDescendants()) do
+		optimizeObject(desc)
+	end
+	container.DescendantAdded:Connect(function(desc)
+		task.defer(optimizeObject, desc)
+	end)
+end
+
+scanContainer(Workspace)
+if Workspace.CurrentCamera then
+	scanContainer(Workspace.CurrentCamera)
+end
+Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+	if Workspace.CurrentCamera then
+		scanContainer(Workspace.CurrentCamera)
+	end
+end)
+
+-- 3. Chống rung màn hình (bản tương thích executor, không dùng RenderPriority.Last)
+pcall(function()
+	local roots = {
+		player:FindFirstChildOfClass("PlayerScripts"),
+		player:FindFirstChildOfClass("PlayerGui"),
+		player.Character,
+	}
+	for _, root in ipairs(roots) do
+		if root then
+			for _, obj in ipairs(root:GetDescendants()) do
+				if obj:IsA("LocalScript") or obj:IsA("Script") then
+					local n = string.lower(obj.Name)
+					if string.find(n, "shake", 1, true) or string.find(n, "screenshake", 1, true) then
+						pcall(function() obj.Disabled = true end)
+					end
+				end
+			end
+		end
+	end
+end)
+
+local bindName = "CleanNoShake_Safe"
+pcall(function() RunService:UnbindFromRenderStep(bindName) end)
+
+local camPriority = Enum.RenderPriority.Camera.Value + 2
+local bound = pcall(function()
+	RunService:BindToRenderStep(bindName, camPriority, function()
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hum and hum.CameraOffset ~= Vector3.zero then
+			hum.CameraOffset = Vector3.zero
+		end
+	end)
+end)
+
+if not bound then
+	RunService.RenderStepped:Connect(function()
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hum and hum.CameraOffset ~= Vector3.zero then
+			hum.CameraOffset = Vector3.zero
+		end
+	end)
+end
+
+-- Dọn camera shake/body movers theo sự kiện + chu kỳ nhẹ (không còn chờ 0.5s cho lighting)
+local function cleanCameraMovers()
+	local cam = Workspace.CurrentCamera
+	if not cam then return end
+	for _, child in ipairs(cam:GetChildren()) do
+		local n = string.lower(child.Name)
+		if string.find(n, "shake", 1, true)
+			or child:IsA("BodyPosition")
+			or child:IsA("BodyGyro")
+			or child:IsA("AlignPosition")
+			or child:IsA("AlignOrientation") then
+			pcall(function() child:Destroy() end)
+		end
+	end
+end
+
+if Workspace.CurrentCamera then
+	Workspace.CurrentCamera.ChildAdded:Connect(function()
+		task.defer(cleanCameraMovers)
+	end)
+end
+
+task.spawn(function()
+	while true do
+		task.wait(1)
+		cleanCameraMovers()
+	end
+end)
