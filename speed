@@ -1,0 +1,187 @@
+local Players, TweenService, UIS, RunService = game:GetService("Players"), game:GetService("TweenService"), game:GetService("UserInputService"), game:GetService("RunService")
+local playerGui = Players.LocalPlayer:WaitForChild("PlayerGui")
+
+local RAINBOW_SPEED = 0.35
+local DEFAULT_SPEED = 16
+local CLOSE_RED = Color3.fromRGB(239, 68, 68)
+
+if playerGui:FindFirstChild("SpeedChangerUI") then playerGui.SpeedChangerUI:Destroy() end
+
+local gui = Instance.new("ScreenGui", playerGui)
+gui.Name = "SpeedChangerUI"
+gui.ResetOnSpawn = false
+
+-- Khung hình chữ nhật gọn (132x96)
+local frame = Instance.new("Frame", gui)
+frame.Size = UDim2.new(0, 132, 0, 96)
+frame.Position = UDim2.new(0.5, -66, 0.14, 0)
+frame.BackgroundColor3 = Color3.fromRGB(15, 17, 23)
+frame.BackgroundTransparency = 0.12
+frame.BorderSizePixel = 0
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
+
+local stroke = Instance.new("UIStroke", frame)
+stroke.Color, stroke.Transparency, stroke.Thickness = Color3.new(1, 1, 1), 0.15, 1.4
+
+-- Thanh trên: vùng kéo di chuyển + chấm cầu vồng + chữ SPEED
+local dragBtn = Instance.new("TextButton", frame)
+dragBtn.Size, dragBtn.Position = UDim2.new(1, -28, 0, 24), UDim2.new(0, 0, 0, 0)
+dragBtn.BackgroundTransparency, dragBtn.Text, dragBtn.AutoButtonColor = 1, "", false
+
+local dot = Instance.new("Frame", dragBtn)
+dot.Size, dot.Position, dot.BackgroundColor3, dot.BorderSizePixel = UDim2.new(0, 6, 0, 6), UDim2.new(0, 10, 0.5, -3), Color3.new(1, 1, 1), 0
+Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+
+local title = Instance.new("TextLabel", dragBtn)
+title.Size, title.Position, title.BackgroundTransparency = UDim2.new(1, -22, 1, 0), UDim2.new(0, 20, 0, 0), 1
+title.Text, title.TextColor3, title.Font, title.TextSize, title.TextXAlignment = "SPEED", Color3.new(1, 1, 1), Enum.Font.GothamBold, 11, Enum.TextXAlignment.Left
+
+-- Nút dấu X màu đỏ góc trên phải
+local closeBtn = Instance.new("TextButton", frame)
+closeBtn.Size, closeBtn.Position = UDim2.new(0, 20, 0, 20), UDim2.new(1, -24, 0, 4)
+closeBtn.BackgroundColor3, closeBtn.BackgroundTransparency = CLOSE_RED, 0.82
+closeBtn.Text, closeBtn.TextColor3 = "×", CLOSE_RED
+closeBtn.Font, closeBtn.TextSize, closeBtn.AutoButtonColor = Enum.Font.GothamBold, 15, false
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
+
+-- Ô nhập số ở hàng giữa
+local box = Instance.new("TextBox", frame)
+box.Size, box.Position = UDim2.new(1, -16, 0, 28), UDim2.new(0, 8, 0, 28)
+box.BackgroundColor3, box.BackgroundTransparency = Color3.fromRGB(26, 30, 40), 0.2
+box.Text, box.PlaceholderText = "", "Nhập..."
+box.TextColor3, box.PlaceholderColor3 = Color3.new(1, 1, 1), Color3.fromRGB(110, 120, 140)
+box.Font, box.TextSize, box.ClearTextOnFocus = Enum.Font.GothamBold, 13, false
+Instance.new("UICorner", box).CornerRadius = UDim.new(0, 7)
+
+-- Nút ON / OFF ở hàng dưới
+local toggleBtn = Instance.new("TextButton", frame)
+toggleBtn.Size, toggleBtn.Position = UDim2.new(1, -16, 0, 26), UDim2.new(0, 8, 0, 62)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(37, 99, 235)
+toggleBtn.Text = "OFF"
+toggleBtn.TextColor3 = Color3.new(1, 1, 1)
+toggleBtn.Font, toggleBtn.TextSize, toggleBtn.AutoButtonColor = Enum.Font.GothamBold, 11, false
+Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 7)
+
+local dragging, dragInput, dragStart, startPos
+dragBtn.InputBegan:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+		dragging, dragInput, dragStart, startPos = true, i, i.Position, frame.Position
+		i.Changed:Connect(function() if i.UserInputState == Enum.UserInputState.End then dragging = false end end)
+	end
+end)
+UIS.InputChanged:Connect(function(i)
+	if dragging and i == dragInput then
+		local d = i.Position - dragStart
+		frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+	end
+end)
+
+local targetSpeed = nil
+local speedEnabled = false
+local wasNegative = false
+
+local function refreshToggleUI()
+	toggleBtn.Text = speedEnabled and "ON" or "OFF"
+	TweenService:Create(toggleBtn, TweenInfo.new(0.14), {
+		BackgroundColor3 = speedEnabled and Color3.fromRGB(16, 145, 110) or Color3.fromRGB(37, 99, 235)
+	}):Play()
+end
+
+local function applySpeed(num)
+	targetSpeed = num
+	local char = Players.LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not hum then return end
+
+	local activeNum = speedEnabled and (targetSpeed or DEFAULT_SPEED) or DEFAULT_SPEED
+	hum.WalkSpeed = math.abs(activeNum)
+
+	if activeNum >= 0 and wasNegative and root then
+		root.AssemblyLinearVelocity = Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
+	end
+	wasNegative = (speedEnabled and num < 0)
+end
+
+toggleBtn.Activated:Connect(function()
+	speedEnabled = not speedEnabled
+	refreshToggleUI()
+	if speedEnabled and targetSpeed == nil then
+		local parsed = tonumber(box.Text)
+		targetSpeed = parsed or DEFAULT_SPEED
+	end
+	applySpeed(targetSpeed or DEFAULT_SPEED)
+end)
+
+box.Focused:Connect(function()
+	TweenService:Create(stroke, TweenInfo.new(0.15), {Thickness = 2, Transparency = 0.05}):Play()
+	if #box.Text > 0 then
+		box.SelectionStart = 1
+		box.CursorPosition = #box.Text + 1
+	end
+end)
+
+box.FocusLost:Connect(function()
+	TweenService:Create(stroke, TweenInfo.new(0.15), {Thickness = 1.4, Transparency = 0.15}):Play()
+	if box.Text == "" then
+		box.PlaceholderText = "Nhập..."
+		targetSpeed = nil
+		applySpeed(DEFAULT_SPEED)
+		return
+	end
+
+	local num = tonumber(box.Text)
+	if num then
+		box.Text, box.PlaceholderText = tostring(num), "Nhập..."
+		targetSpeed = num
+		if speedEnabled then
+			applySpeed(num)
+		end
+	else
+		box.Text, box.PlaceholderText = "", "Nhập số"
+	end
+end)
+
+local hue = 0
+local conn
+conn = RunService.Heartbeat:Connect(function(dt)
+	hue = (hue + dt * RAINBOW_SPEED) % 1
+	local c = Color3.fromHSV(hue, 0.85, 1)
+
+	box.TextColor3 = c
+	dot.BackgroundColor3 = c
+	title.TextColor3 = c
+	stroke.Color = c
+
+	if not speedEnabled or targetSpeed == nil then return end
+	local char = Players.LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not hum then return end
+
+	local absSpeed = math.abs(targetSpeed)
+	if hum.WalkSpeed ~= absSpeed then
+		hum.WalkSpeed = absSpeed
+	end
+
+	if targetSpeed < 0 and root and hum.MoveDirection.Magnitude > 0.05 then
+		local reverseDir = -hum.MoveDirection.Unit
+		root.AssemblyLinearVelocity = Vector3.new(
+			reverseDir.X * absSpeed,
+			root.AssemblyLinearVelocity.Y,
+			reverseDir.Z * absSpeed
+		)
+	end
+end)
+
+local function closeAndReset()
+	speedEnabled = false
+	targetSpeed = nil
+	wasNegative = false
+	if conn then conn:Disconnect() end
+	local hum = Players.LocalPlayer.Character and Players.LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+	if hum then hum.WalkSpeed = DEFAULT_SPEED end
+	gui:Destroy()
+end
+
+closeBtn.MouseButton1Click:Connect(closeAndReset)
